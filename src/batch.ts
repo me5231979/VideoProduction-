@@ -17,6 +17,8 @@ export interface BatchOptions {
 
 export interface BatchSummary {
   produced: string[];
+  /** Watermarked test runs. The real video still has to be made. */
+  tested: string[];
   skipped: string[];
   failed: { jobId: string; outlinePath: string; error: string }[];
 }
@@ -36,7 +38,7 @@ export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
     .sort();
 
   log(`batch: ${files.length} outline(s) in ${opts.inboxDir}`);
-  const summary: BatchSummary = { produced: [], skipped: [], failed: [] };
+  const summary: BatchSummary = { produced: [], tested: [], skipped: [], failed: [] };
 
   const concurrency = Math.max(1, opts.concurrency ?? 1);
   const queue = [...files];
@@ -66,6 +68,12 @@ export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
       return;
     }
 
+    if (config.SYNTHESIA_TEST_MODE && ledger.findByHash(hash, "test")) {
+      log(`skip ${path.basename(outlinePath)} -> already tested. Set SYNTHESIA_TEST_MODE=false to make the real video`);
+      summary.skipped.push(outlinePath);
+      return;
+    }
+
     const outline = Outline.parse(JSON.parse(raw));
     const jobId = `${slug(outline.title)}__${hash}`;
     const startedAt = new Date().toISOString();
@@ -89,14 +97,14 @@ export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
         jobId,
         outlinePath,
         outlineHash: hash,
-        status: "done",
+        status: result.isTest ? "test" : "done",
         startedAt,
         finishedAt: new Date().toISOString(),
         finalVideoPath: result.finalVideoPath,
         desktopPath: result.desktopPath,
       });
-      summary.produced.push(jobId);
-      log(`done ${jobId}`);
+      (result.isTest ? summary.tested : summary.produced).push(jobId);
+      log(`${result.isTest ? "tested" : "done"} ${jobId}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await ledger.upsert({

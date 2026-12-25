@@ -6,7 +6,7 @@ export interface LedgerEntry {
   jobId: string;
   outlinePath: string;
   outlineHash: string;
-  status: "pending" | "running" | "done" | "failed";
+  status: "pending" | "running" | "test" | "done" | "failed";
   startedAt: string;
   finishedAt?: string;
   finalVideoPath?: string;
@@ -37,9 +37,10 @@ export class Ledger {
     return this.entries[jobId];
   }
 
-  findByHash(hash: string): LedgerEntry | undefined {
+  /** The finished video for this outline, or with "test", the finished test run. */
+  findByHash(hash: string, status: "done" | "test" = "done"): LedgerEntry | undefined {
     return Object.values(this.entries).find(
-      (e) => e.outlineHash === hash && e.status === "done",
+      (e) => e.outlineHash === hash && e.status === status,
     );
   }
 

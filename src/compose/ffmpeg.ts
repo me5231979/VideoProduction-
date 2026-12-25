@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import ffmpeg from "fluent-ffmpeg";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
@@ -46,44 +47,52 @@ export async function makeTitleCard(
   outPath: string,
   { width = 1920, height = 1080 }: { width?: number; height?: number } = {},
 ): Promise<string> {
-  await mkdir(path.dirname(outPath), { recursive: true });
-  const safeTitle = escapeDrawText(title);
-  const safeSub = escapeDrawText(subtitle);
-  return new Promise((resolve, reject) => {
-    ffmpeg()
+  const dir = path.resolve(path.dirname(outPath));
+  const dest = path.resolve(outPath);
+  await mkdir(dir, { recursive: true });
+
+  // Apostrophes, colons, commas and percent signs all mean something in an
+  // ffmpeg filter, so the words go in text files instead. ffmpeg runs in the
+  // same folder, so the filter only ever sees these plain file names.
+  const lines = [
+    { text: title, fontcolor: "white", fontsize: 72, y: "(h-text_h)/2 - 60" },
+    { text: subtitle, fontcolor: "0xCCCCCC", fontsize: 36, y: "(h-text_h)/2 + 40" },
+  ]
+    .filter((l) => l.text.trim().length > 0)
+    .map((l) => ({ ...l, file: `card-${randomUUID()}.txt` }));
+  await Promise.all(lines.map((l) => writeFile(path.join(dir, l.file), l.text)));
+
+  const render = new Promise<string>((resolve, reject) => {
+    const cmd = ffmpeg({ cwd: dir })
       .input(`color=c=black:s=${width}x${height}:d=${durationSec}`)
       .inputFormat("lavfi")
-      .videoFilters([
-        {
+      .outputOptions(["-pix_fmt yuv420p", "-r 30"]);
+    if (lines.length > 0) {
+      cmd.videoFilters(
+        lines.map((l) => ({
           filter: "drawtext",
           options: {
-            text: safeTitle,
-            fontcolor: "white",
-            fontsize: 72,
+            textfile: l.file,
+            expansion: "none",
+            fontcolor: l.fontcolor,
+            fontsize: l.fontsize,
             x: "(w-text_w)/2",
-            y: "(h-text_h)/2 - 60",
+            y: l.y,
           },
-        },
-        {
-          filter: "drawtext",
-          options: {
-            text: safeSub,
-            fontcolor: "0xCCCCCC",
-            fontsize: 36,
-            x: "(w-text_w)/2",
-            y: "(h-text_h)/2 + 40",
-          },
-        },
-      ])
-      .outputOptions(["-pix_fmt yuv420p", "-r 30"])
-      .save(outPath)
+        })),
+      );
+    }
+    cmd
       .on("end", () => resolve(outPath))
-      .on("error", reject);
+      .on("error", reject)
+      .save(dest);
   });
-}
 
-function escapeDrawText(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
+  try {
+    return await render;
+  } finally {
+    await Promise.all(lines.map((l) => rm(path.join(dir, l.file), { force: true })));
+  }
 }
 
 export async function concatSegments(
@@ -107,7 +116,8 @@ export async function concatSegments(
   const listPath = path.join(workDir, "concat.txt");
   await writeFile(
     listPath,
-    normalized.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"),
+    // Full paths: ffmpeg reads relative ones from the list's own folder.
+    normalized.map((p) => `file '${path.resolve(p).replace(/'/g, "'\\''")}'`).join("\n"),
   );
 
   return new Promise((resolve, reject) => {

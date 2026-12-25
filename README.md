@@ -64,6 +64,7 @@ npm run batch
 The batch processor:
 - Walks every `*.json` in `inbox/`
 - Computes a hash of each outline; **skips** any that already produced a `done` job in the ledger (idempotent — safe to re-run)
+- Records a run with watermarked avatar scenes as `test`, not `done`, and names its file `..__TEST.mp4`. Set `SYNTHESIA_TEST_MODE=false` and run the batch again to make the real video
 - Generates the script, renders all segments, burns in captions, concatenates, and copies the final MP4 to your Desktop
 - Records every attempt in `work/ledger.json` (status, timestamps, desktop path, error if any)
 - Exits with code 2 if any job failed

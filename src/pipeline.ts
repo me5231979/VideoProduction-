@@ -23,6 +23,8 @@ export interface ProduceOptions {
 
 export interface ProduceResult {
   jobId: string;
+  /** True when it holds watermarked avatar scenes from Synthesia's test mode. */
+  isTest: boolean;
   scriptPath: string;
   finalVideoPath: string;
   srtPath?: string;
@@ -40,6 +42,12 @@ export async function produceVideo(opts: ProduceOptions): Promise<ProduceResult>
   const script = await writeScript(opts.outline);
   const scriptPath = path.join(workDir, "script.json");
   await writeFile(scriptPath, JSON.stringify(script, null, 2));
+
+  // Test mode only marks avatar scenes. A test gets its own file name, so it
+  // never sits where the real video belongs.
+  const isTest = config.SYNTHESIA_TEST_MODE && script.scenes.some((s) => s.kind === "avatar");
+  const fileName = isTest ? `${jobId}__TEST.mp4` : `${jobId}.mp4`;
+  if (isTest) log(`[${jobId}] TEST run: avatar scenes will be watermarked`);
 
   log(`[${jobId}] rendering ${script.scenes.length} scene(s)`);
   const segmentPaths: string[] = [];
@@ -71,10 +79,10 @@ export async function produceVideo(opts: ProduceOptions): Promise<ProduceResult>
   }
 
   log(`[${jobId}] composing final video`);
-  const finalPath = path.join(config.OUTPUT_DIR, `${jobId}.mp4`);
+  const finalPath = path.join(config.OUTPUT_DIR, fileName);
   await concatSegments(segmentPaths, finalPath, path.join(workDir, "concat"));
 
-  const result: ProduceResult = { jobId, scriptPath, finalVideoPath: finalPath };
+  const result: ProduceResult = { jobId, isTest, scriptPath, finalVideoPath: finalPath };
 
   if (opts.burnCaptions !== false) {
     log(`[${jobId}] generating captions`);
@@ -88,7 +96,7 @@ export async function produceVideo(opts: ProduceOptions): Promise<ProduceResult>
 
   if (opts.saveToDesktopOnFinish !== false) {
     log(`[${jobId}] saving to desktop`);
-    const saved = await saveToDesktop(finalPath, `${jobId}.mp4`);
+    const saved = await saveToDesktop(finalPath, fileName);
     result.desktopPath = saved.destinationPath;
     log(`[${jobId}] -> ${saved.destinationPath}`);
   }
