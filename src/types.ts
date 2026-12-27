@@ -9,7 +9,7 @@ export const SceneKind = z.enum([
 export type SceneKind = z.infer<typeof SceneKind>;
 
 export const Scene = z.object({
-  id: z.string(),
+  id: z.string().regex(/^[a-z0-9_-]+$/i), // it becomes part of a file name
   kind: SceneKind,
   narration: z.string().min(1),
   onScreenText: z.string().optional(),

@@ -18,7 +18,8 @@ const Env = z.object({
   SYNTHESIA_TEST_MODE: z
     .string()
     .default("true")
-    .transform((v) => v.toLowerCase() === "true"),
+    // Only a plain "false" spends credits. A typo or a stray space stays a test.
+    .transform((v) => v.trim().toLowerCase() !== "false"),
 
   ELEVENLABS_API_KEY: optionalKey,
   ELEVENLABS_VOICE_ID: z.string().default("21m00Tcm4TlvDq8ikWAM"),
