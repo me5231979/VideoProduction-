@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { config } from "./config.js";
+import { config, isSynthesiaConfigured } from "./config.js";
+import { parseConcurrency } from "./concurrency.js";
 import { Ledger } from "./ledger.js";
-import { produceVideo } from "./pipeline.js";
+import { produceVideo, type ProduceResult } from "./pipeline.js";
+import { assertMediaTools } from "./compose/ffmpeg.js";
 import { Outline } from "./types.js";
 
 export interface BatchOptions {
@@ -13,6 +15,13 @@ export interface BatchOptions {
   saveToDesktopOnFinish?: boolean;
   burnCaptions?: boolean;
   concurrency?: number;
+  /** Injected in tests so batch logic never calls paid APIs. */
+  produce?: (args: {
+    outline: Outline;
+    jobId: string;
+    saveToDesktopOnFinish?: boolean;
+    burnCaptions?: boolean;
+  }) => Promise<ProduceResult>;
 }
 
 export interface BatchSummary {
@@ -24,8 +33,15 @@ export interface BatchSummary {
 }
 
 export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
+  const concurrency = parseConcurrency(opts.concurrency ?? 1);
+
   if (!existsSync(opts.inboxDir)) {
     await mkdir(opts.inboxDir, { recursive: true });
+  }
+
+  // Check composition tools once, before any outline spends API credits.
+  if (!opts.produce) {
+    await assertMediaTools();
   }
 
   const ledgerPath = opts.ledgerPath ?? path.join(config.WORK_DIR, "ledger.json");
@@ -39,8 +55,8 @@ export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
 
   log(`batch: ${files.length} outline(s) in ${opts.inboxDir}`);
   const summary: BatchSummary = { produced: [], tested: [], skipped: [], failed: [] };
+  const produce = opts.produce ?? produceVideo;
 
-  const concurrency = Math.max(1, opts.concurrency ?? 1);
   const queue = [...files];
   const workers: Promise<void>[] = [];
   for (let i = 0; i < concurrency; i++) {
@@ -60,34 +76,39 @@ export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
   async function processOne(outlinePath: string): Promise<void> {
     const raw = await readFile(outlinePath, "utf8");
     const hash = createHash("sha256").update(raw).digest("hex").slice(0, 16);
-
-    const prior = ledger.findByHash(hash);
-    if (prior) {
-      log(`skip ${path.basename(outlinePath)} -> already done as ${prior.jobId}`);
-      summary.skipped.push(outlinePath);
-      return;
-    }
-
-    if (config.SYNTHESIA_TEST_MODE && ledger.findByHash(hash, "test")) {
-      log(`skip ${path.basename(outlinePath)} -> already tested. Set SYNTHESIA_TEST_MODE=false to make the real video`);
-      summary.skipped.push(outlinePath);
-      return;
-    }
-
     const outline = Outline.parse(JSON.parse(raw));
     const jobId = `${slug(outline.title)}__${hash}`;
     const startedAt = new Date().toISOString();
 
-    await ledger.upsert({
-      jobId,
-      outlinePath,
-      outlineHash: hash,
-      status: "running",
-      startedAt,
-    });
+    const claim = await ledger.claim(
+      {
+        jobId,
+        outlinePath,
+        outlineHash: hash,
+        status: "running",
+        startedAt,
+      },
+      { skipIfTest: isSynthesiaConfigured() && config.SYNTHESIA_TEST_MODE },
+    );
+
+    if (!claim.claimed) {
+      if (claim.reason === "done") {
+        log(`skip ${path.basename(outlinePath)} -> already done as ${claim.prior.jobId}`);
+      } else if (claim.reason === "test") {
+        log(
+          `skip ${path.basename(outlinePath)} -> already tested. Set SYNTHESIA_TEST_MODE=false to make the real video`,
+        );
+      } else {
+        log(
+          `skip ${path.basename(outlinePath)} -> already running as ${claim.prior.jobId}`,
+        );
+      }
+      summary.skipped.push(outlinePath);
+      return;
+    }
 
     try {
-      const result = await produceVideo({
+      const result = await produce({
         outline,
         jobId,
         saveToDesktopOnFinish: opts.saveToDesktopOnFinish,
@@ -122,12 +143,17 @@ export async function runBatch(opts: BatchOptions): Promise<BatchSummary> {
   }
 }
 
+export function outlineJobId(title: string, hash: string): string {
+  return `${slug(title)}__${hash}`;
+}
+
 function slug(s: string): string {
-  return s
+  const cleaned = s
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
+  return cleaned.length > 0 ? cleaned : "untitled";
 }
 
 function log(msg: string): void {

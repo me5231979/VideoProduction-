@@ -2,14 +2,15 @@
   "name": "training-video-pipeline",
   "version": "0.1.0",
   "private": true,
-  "description": "Programmatic training-video production: Claude scriptwriter → Synthesia avatar + ElevenLabs narration → FFmpeg composition → Box delivery.",
+  "description": "Programmatic training-video production: Claude scriptwriter → optional Synthesia avatar + ElevenLabs narration → FFmpeg composition → Desktop save.",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json",
+    "test": "node --import tsx --test tests/*.test.ts",
     "start": "node --import tsx/esm src/cli.ts",
     "produce": "node --import tsx/esm src/cli.ts produce",
     "script": "node --import tsx/esm src/cli.ts script",
@@ -21,6 +22,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.65.0",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "dotenv": "^16.4.5",
     "fluent-ffmpeg": "^2.1.3",
     "undici": "^6.20.0",

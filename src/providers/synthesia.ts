@@ -1,7 +1,11 @@
-import { writeFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { request } from "undici";
-import { config, requireKey } from "../config.js";
+import { config, requireSynthesia } from "../config.js";
+import {
+  downloadToFile,
+  requestWithRetry,
+  truncateErrorText,
+} from "./http.js";
 
 const API_BASE = "https://api.synthesia.io/v2";
 
@@ -23,8 +27,8 @@ async function api<T>(
   endpoint: string,
   body?: unknown,
 ): Promise<T> {
-  const apiKey = requireKey("SYNTHESIA_API_KEY");
-  const res = await request(`${API_BASE}${endpoint}`, {
+  const apiKey = requireSynthesia();
+  const res = await requestWithRetry(`${API_BASE}${endpoint}`, {
     method,
     headers: {
       Authorization: apiKey,
@@ -36,7 +40,7 @@ async function api<T>(
   const text = await res.body.text();
   if (res.statusCode >= 400) {
     throw new Error(
-      `Synthesia ${method} ${endpoint} failed: ${res.statusCode} ${text}`,
+      `Synthesia ${method} ${endpoint} failed: ${res.statusCode} ${truncateErrorText(text)}`,
     );
   }
   return JSON.parse(text) as T;
@@ -81,13 +85,7 @@ export async function waitForVideo(
 
 export async function downloadVideo(url: string, destPath: string): Promise<string> {
   await mkdir(path.dirname(destPath), { recursive: true });
-  const res = await request(url);
-  if (res.statusCode >= 400) {
-    throw new Error(`Download failed: ${res.statusCode}`);
-  }
-  const buf = Buffer.from(await res.body.arrayBuffer());
-  await writeFile(destPath, buf);
-  return destPath;
+  return downloadToFile(url, destPath);
 }
 
 export async function renderAvatarSegment(
@@ -95,6 +93,7 @@ export async function renderAvatarSegment(
   title: string,
   destPath: string,
 ): Promise<string> {
+  requireSynthesia();
   const created = await createAvatarVideo({ scriptText, title });
   const finished = await waitForVideo(created.id);
   if (!finished.download) {

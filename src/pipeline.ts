@@ -1,10 +1,12 @@
-import { mkdir, writeFile, rename } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
-import { config } from "./config.js";
+import { config, isSynthesiaConfigured, requireKey } from "./config.js";
 import { writeScript } from "./scriptwriter.js";
 import { renderAvatarSegment } from "./providers/synthesia.js";
 import { narrate } from "./providers/elevenlabs.js";
 import {
+  assertMediaTools,
   concatSegments,
   makeTitleCard,
   muxAudioOver,
@@ -12,11 +14,16 @@ import {
 } from "./compose/ffmpeg.js";
 import { burnInCaptions, writeSrt } from "./compose/captions.js";
 import { saveToDesktop } from "./storage/desktop.js";
-import { Outline, type Script } from "./types.js";
+import { assertSafeJobId, timestampJobId } from "./ids.js";
+import { assertScriptReadyToRender } from "./preflight.js";
+import { Outline, Script, type Script as ScriptT } from "./types.js";
 
 export interface ProduceOptions {
   outline: Outline;
   jobId?: string;
+  script?: ScriptT;
+  scriptPath?: string;
+  reuseExistingScript?: boolean;
   saveToDesktopOnFinish?: boolean;
   burnCaptions?: boolean;
 }
@@ -32,20 +39,35 @@ export interface ProduceResult {
 }
 
 export async function produceVideo(opts: ProduceOptions): Promise<ProduceResult> {
-  const jobId = opts.jobId ?? new Date().toISOString().replace(/[:.]/g, "-");
+  // Fail before Claude, Synthesia, or ElevenLabs if composition cannot finish.
+  await assertMediaTools();
+
+  const jobId = assertSafeJobId(opts.jobId ?? timestampJobId());
   const workDir = path.join(config.WORK_DIR, jobId);
   const segmentsDir = path.join(workDir, "segments");
   await mkdir(segmentsDir, { recursive: true });
   await mkdir(config.OUTPUT_DIR, { recursive: true });
 
-  log(`[${jobId}] writing script`);
-  const script = await writeScript(opts.outline);
   const scriptPath = path.join(workDir, "script.json");
+  const script = await resolveScript({
+    outline: opts.outline,
+    provided: opts.script,
+    providedPath: opts.scriptPath,
+    existingPath: scriptPath,
+    reuseExisting: opts.reuseExistingScript !== false,
+    jobId,
+  });
   await writeFile(scriptPath, JSON.stringify(script, null, 2));
+
+  // Avatar / asset / key checks happen before any paid render.
+  assertScriptReadyToRender(script);
 
   // Test mode only marks avatar scenes. A test gets its own file name, so it
   // never sits where the real video belongs.
-  const isTest = config.SYNTHESIA_TEST_MODE && script.scenes.some((s) => s.kind === "avatar");
+  const isTest =
+    isSynthesiaConfigured() &&
+    config.SYNTHESIA_TEST_MODE &&
+    script.scenes.some((s) => s.kind === "avatar");
   const fileName = isTest ? `${jobId}__TEST.mp4` : `${jobId}.mp4`;
   if (isTest) log(`[${jobId}] TEST run: avatar scenes will be watermarked`);
 
@@ -73,7 +95,7 @@ export async function produceVideo(opts: ProduceOptions): Promise<ProduceResult>
       await muxAudioOver(scene.assetPath, audioPath, segPath);
     }
 
-    const dur = await probeDuration(segPath).catch(() => 0);
+    const dur = await probeDuration(segPath);
     log(`    -> ${segPath} (${dur.toFixed(1)}s)`);
     segmentPaths.push(segPath);
   }
@@ -105,7 +127,33 @@ export async function produceVideo(opts: ProduceOptions): Promise<ProduceResult>
   return result;
 }
 
-export function summarizeScript(script: Script): string {
+async function resolveScript(opts: {
+  outline: Outline;
+  provided?: ScriptT;
+  providedPath?: string;
+  existingPath: string;
+  reuseExisting: boolean;
+  jobId: string;
+}): Promise<ScriptT> {
+  if (opts.provided) {
+    log(`[${opts.jobId}] using provided script`);
+    return Script.parse(opts.provided);
+  }
+  if (opts.providedPath) {
+    log(`[${opts.jobId}] using script ${opts.providedPath}`);
+    return Script.parse(JSON.parse(await readFile(opts.providedPath, "utf8")));
+  }
+  if (opts.reuseExisting && existsSync(opts.existingPath)) {
+    log(`[${opts.jobId}] reusing existing script ${opts.existingPath}`);
+    return Script.parse(JSON.parse(await readFile(opts.existingPath, "utf8")));
+  }
+
+  requireKey("ANTHROPIC_API_KEY");
+  log(`[${opts.jobId}] writing script`);
+  return writeScript(opts.outline);
+}
+
+export function summarizeScript(script: ScriptT): string {
   const lines = [
     `Title: ${script.title}`,
     `Audience: ${script.audience}`,

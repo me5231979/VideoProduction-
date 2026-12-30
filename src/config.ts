@@ -15,6 +15,11 @@ const Env = z.object({
   SYNTHESIA_API_KEY: optionalKey,
   SYNTHESIA_DEFAULT_AVATAR: z.string().default("anna_costume1_cameraA"),
   SYNTHESIA_DEFAULT_BACKGROUND: z.string().default("off_white"),
+  // Off unless the operator opts in. A leftover API key must not spend credits.
+  SYNTHESIA_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v.trim().toLowerCase() === "true"),
   SYNTHESIA_TEST_MODE: z
     .string()
     .default("true")
@@ -43,4 +48,18 @@ export function requireKey(name: keyof AppConfig): string {
     );
   }
   return value;
+}
+
+/** True only when the operator opted in and supplied a key. */
+export function isSynthesiaConfigured(): boolean {
+  return config.SYNTHESIA_ENABLED && Boolean(config.SYNTHESIA_API_KEY);
+}
+
+export function requireSynthesia(): string {
+  if (!config.SYNTHESIA_ENABLED) {
+    throw new Error(
+      "Synthesia is disabled. Set SYNTHESIA_ENABLED=true and SYNTHESIA_API_KEY to render avatar scenes.",
+    );
+  }
+  return requireKey("SYNTHESIA_API_KEY");
 }

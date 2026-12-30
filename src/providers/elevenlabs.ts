@@ -1,7 +1,9 @@
-import { writeFile, mkdir } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { request } from "undici";
+import { pipeline } from "node:stream/promises";
 import { config, requireKey } from "../config.js";
+import { requestWithRetry, truncateErrorText } from "./http.js";
 
 const API_BASE = "https://api.elevenlabs.io/v1";
 
@@ -17,7 +19,7 @@ export async function narrate(input: NarrateInput): Promise<string> {
   const voiceId = input.voiceId ?? config.ELEVENLABS_VOICE_ID;
   const modelId = input.modelId ?? config.ELEVENLABS_MODEL_ID;
 
-  const res = await request(`${API_BASE}/text-to-speech/${voiceId}`, {
+  const res = await requestWithRetry(`${API_BASE}/text-to-speech/${voiceId}`, {
     method: "POST",
     headers: {
       "xi-api-key": apiKey,
@@ -33,11 +35,12 @@ export async function narrate(input: NarrateInput): Promise<string> {
 
   if (res.statusCode >= 400) {
     const errText = await res.body.text();
-    throw new Error(`ElevenLabs TTS failed: ${res.statusCode} ${errText}`);
+    throw new Error(
+      `ElevenLabs TTS failed: ${res.statusCode} ${truncateErrorText(errText)}`,
+    );
   }
 
-  const buf = Buffer.from(await res.body.arrayBuffer());
   await mkdir(path.dirname(input.destPath), { recursive: true });
-  await writeFile(input.destPath, buf);
+  await pipeline(res.body, createWriteStream(input.destPath));
   return input.destPath;
 }
