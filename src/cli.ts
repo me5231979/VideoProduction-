@@ -1,19 +1,21 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { config } from "./config.js";
+import { config, requireKey } from "./config.js";
+import { parseConcurrency } from "./concurrency.js";
 import { writeScript } from "./scriptwriter.js";
 import { narrate } from "./providers/elevenlabs.js";
 import { produceVideo, summarizeScript } from "./pipeline.js";
 import { runBatch } from "./batch.js";
 import { Ledger } from "./ledger.js";
 import { resolveDesktopDir, saveToDesktop } from "./storage/desktop.js";
+import { assertMediaTools } from "./compose/ffmpeg.js";
 import { Outline } from "./types.js";
 
 function usage(): never {
   console.log(`Usage:
   npm run script   -- <outline.json> [--out script.json]
   npm run narrate  -- "Some narration text" --out work/clip.mp3
-  npm run produce  -- <outline.json> [--no-desktop] [--no-captions] [--job <id>]
+  npm run produce  -- <outline.json> [--script script.json] [--no-desktop] [--no-captions] [--job <id>]
   npm run batch    -- [--inbox inbox] [--no-desktop] [--no-captions] [--concurrency N]
   npm run ledger
   npm run save     -- <localFile>          # copy a finished video to ${resolveDesktopDir()}
@@ -31,13 +33,29 @@ function hasFlag(flag: string): boolean {
   return process.argv.includes(flag);
 }
 
+function positionals(args: string[]): string[] {
+  const flagsWithValues = new Set(["--out", "--job", "--script", "--inbox", "--concurrency"]);
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const value = args[i]!;
+    if (flagsWithValues.has(value)) {
+      i += 1;
+      continue;
+    }
+    if (value.startsWith("--")) continue;
+    out.push(value);
+  }
+  return out;
+}
+
 async function main(): Promise<void> {
   const [, , command, ...rest] = process.argv;
   if (!command) usage();
 
   if (command === "script") {
-    const outlinePath = rest.find((a) => !a.startsWith("--"));
+    const outlinePath = positionals(rest)[0];
     if (!outlinePath) usage();
+    requireKey("ANTHROPIC_API_KEY");
     const outline = Outline.parse(JSON.parse(await readFile(outlinePath, "utf8")));
     const script = await writeScript(outline);
     const outPath = arg("--out") ?? path.join(config.WORK_DIR, "script.json");
@@ -51,6 +69,7 @@ async function main(): Promise<void> {
   if (command === "narrate") {
     const text = rest.find((a) => !a.startsWith("--"));
     if (!text) usage();
+    requireKey("ELEVENLABS_API_KEY");
     const out = arg("--out") ?? path.join(config.WORK_DIR, "narration.mp3");
     await narrate({ text, destPath: out });
     console.log(`Wrote ${out}`);
@@ -58,12 +77,14 @@ async function main(): Promise<void> {
   }
 
   if (command === "produce") {
-    const outlinePath = rest.find((a) => !a.startsWith("--"));
+    const outlinePath = positionals(rest)[0];
     if (!outlinePath) usage();
+    await assertMediaTools();
     const outline = Outline.parse(JSON.parse(await readFile(outlinePath, "utf8")));
     const result = await produceVideo({
       outline,
       jobId: arg("--job"),
+      scriptPath: arg("--script"),
       saveToDesktopOnFinish: !hasFlag("--no-desktop"),
       burnCaptions: !hasFlag("--no-captions"),
     });
@@ -77,7 +98,7 @@ async function main(): Promise<void> {
       inboxDir,
       saveToDesktopOnFinish: !hasFlag("--no-desktop"),
       burnCaptions: !hasFlag("--no-captions"),
-      concurrency: Number(arg("--concurrency") ?? "1"),
+      concurrency: parseConcurrency(arg("--concurrency") ?? "1"),
     });
     console.log(JSON.stringify(summary, null, 2));
     if (summary.failed.length > 0) process.exit(2);

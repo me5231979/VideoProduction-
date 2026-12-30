@@ -1,10 +1,53 @@
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { access, constants } from "node:fs/promises";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import ffmpeg from "fluent-ffmpeg";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
+import ffprobeInstaller from "@ffprobe-installer/ffprobe";
 
-ffmpeg.setFfmpegPath(ffmpegInstaller.path);
+const execFileAsync = promisify(execFile);
+
+export const ffmpegPath = ffmpegInstaller.path;
+export const ffprobePath = ffprobeInstaller.path;
+
+ffmpeg.setFfmpegPath(ffmpegPath);
+ffmpeg.setFfprobePath(ffprobePath);
+
+let mediaToolsReady: Promise<void> | undefined;
+
+/** Confirm the bundled ffmpeg and ffprobe binaries exist and run. */
+export async function assertMediaTools(): Promise<void> {
+  mediaToolsReady ??= (async () => {
+    await assertBinary(ffmpegPath, "ffmpeg");
+    await assertBinary(ffprobePath, "ffprobe");
+  })();
+  try {
+    await mediaToolsReady;
+  } catch (err) {
+    mediaToolsReady = undefined;
+    throw err;
+  }
+}
+
+async function assertBinary(binPath: string, name: string): Promise<void> {
+  try {
+    await access(binPath, constants.X_OK);
+  } catch {
+    throw new Error(
+      `${name} binary not found at ${binPath}. Reinstall npm dependencies ` +
+        `(@ffmpeg-installer/ffmpeg and @ffprobe-installer/ffprobe). A system install is not required.`,
+    );
+  }
+  try {
+    await execFileAsync(binPath, ["-version"], { timeout: 10_000 });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`${name} failed to run (${binPath}): ${detail}`);
+  }
+}
 
 export async function probeDuration(filePath: string): Promise<number> {
   return new Promise((resolve, reject) => {

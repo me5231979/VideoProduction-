@@ -2,8 +2,8 @@ node_modules/
 dist/
 work/
 output/
-.env
-.env.local
+.env*
+!.env.example
 *.log
 .DS_Store
 inbox/processed/

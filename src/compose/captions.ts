@@ -1,11 +1,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import ffmpeg from "fluent-ffmpeg";
-import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import type { Script } from "../types.js";
-import { probeDuration } from "./ffmpeg.js";
+import { ffmpegPath, ffprobePath, probeDuration } from "./ffmpeg.js";
 
-ffmpeg.setFfmpegPath(ffmpegInstaller.path);
+ffmpeg.setFfmpegPath(ffmpegPath);
+ffmpeg.setFfprobePath(ffprobePath);
 
 export interface SceneTiming {
   sceneId: string;
